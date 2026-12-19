@@ -27,7 +27,7 @@ jobs:
         run: |
           set -e
           files=(
-            "NEON_CHESS_STAGE2.html"
+            "NEON_CHESS_STAGE2_FIXED.html"
             "stockfish-19-single.js"
             "stockfish-loader.js"
             "stockfish-part-00.bin"
@@ -87,7 +87,7 @@ jobs:
                           self.scripts.append("".join(self.content))
                       self.active = False
 
-          html = Path("NEON_CHESS_STAGE2.html").read_text(encoding="utf-8")
+          html = Path("NEON_CHESS_STAGE2_FIXED.html").read_text(encoding="utf-8")
           parser = ScriptParser()
           parser.feed(html)
 
