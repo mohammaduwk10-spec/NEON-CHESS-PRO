@@ -14,10 +14,12 @@
   const pendingCommands = [];
   let engineLoaded = false;
 
-  // مهم: تعريف معالج الرسائل قبل تحميل Stockfish
-  self.onmessage = function (event) {
-    pendingCommands.push(event.data);
-  };
+  // نحفظ الرسائل دون الاستيلاء على onmessage الخاص بـ Stockfish
+  self.addEventListener("message", function (event) {
+    if (!engineLoaded) {
+      pendingCommands.push(event.data);
+    }
+  });
 
   async function loadEngine() {
     try {
@@ -32,7 +34,7 @@
           if (!response.ok) {
             throw new Error(
               "فشل تحميل " + filename +
-              " HTTP " + response.status
+              " - HTTP " + response.status
             );
           }
 
@@ -43,7 +45,8 @@
       );
 
       const totalSize = chunks.reduce(
-        (sum, chunk) => sum + chunk.length, 0
+        (sum, chunk) => sum + chunk.length,
+        0
       );
 
       if (totalSize !== EXPECTED_SIZE) {
@@ -64,22 +67,25 @@
         wasm[2] !== 115 ||
         wasm[3] !== 109
       ) {
-        throw new Error("ملف WASM تالف أو غير صحيح");
+        throw new Error("توقيع WASM غير صحيح");
       }
 
       const originalFetch = self.fetch.bind(self);
 
+      // اعتراض طلب ملف WASM مهما كان اسمه
       self.fetch = async function (input, options) {
         const address =
-          typeof input === "string" ? input : input.url;
+          typeof input === "string" ? input :
+          input instanceof Request ? input.url : String(input);
 
         const url = new URL(address, baseURL);
 
-        if (url.pathname.endsWith("/stockfish.wasm")) {
+        if (url.pathname.toLowerCase().endsWith(".wasm")) {
           return new Response(wasm, {
             status: 200,
             headers: {
-              "Content-Type": "application/wasm"
+              "Content-Type": "application/wasm",
+              "Content-Length": String(wasm.length)
             }
           });
         }
@@ -87,7 +93,6 @@
         return originalFetch(input, options);
       };
 
-      // تشغيل Stockfish بعد تجهيز Worker
       importScripts(
         new URL("./stockfish-19-single.js", baseURL).href
       );
@@ -98,7 +103,6 @@
 
       engineLoaded = true;
 
-      // إعادة إرسال الأوامر التي وصلت أثناء التحميل
       const commands = pendingCommands.splice(0);
 
       for (const command of commands) {
