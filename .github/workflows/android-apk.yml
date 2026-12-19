@@ -1,0 +1,75 @@
+name: NEON CHESS PRO - Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Prepare game files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p app/src/main/assets
+
+          cp NEON_CHESS_STAGE2_FIXED.html app/src/main/assets/
+          cp stockfish-loader.js app/src/main/assets/
+          cp stockfish-19-single.js app/src/main/assets/
+
+          cat \
+            stockfish-part-00.bin \
+            stockfish-part-01.bin \
+            stockfish-part-02.bin \
+            stockfish-part-03.bin \
+            stockfish-part-04.bin \
+            > app/src/main/assets/stockfish-19-single.wasm
+
+          SIZE=$(wc -c < app/src/main/assets/stockfish-19-single.wasm)
+
+          if [ "$SIZE" != "99169054" ]; then
+            echo "ERROR: Incorrect WASM size: $SIZE"
+            exit 1
+          fi
+
+          SIGNATURE=$(od -An -tx1 -N4 app/src/main/assets/stockfish-19-single.wasm | tr -d ' \n')
+
+          if [ "$SIGNATURE" != "0061736d" ]; then
+            echo "ERROR: Invalid WASM file"
+            exit 1
+          fi
+
+          echo "Game files prepared successfully."
+
+      - name: Build Android APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NEON-CHESS-PRO-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
