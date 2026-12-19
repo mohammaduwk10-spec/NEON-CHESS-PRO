@@ -1,0 +1,150 @@
+
+name: NEON CHESS - Diagnose and Build
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose-and-build:
+    name: Check Game and Stockfish Engine
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download repository files
+        uses: actions/checkout@v4
+
+      - name: Check required files
+        shell: bash
+        run: |
+          set -e
+          files=(
+            "NEON_CHESS_STAGE2.html"
+            "stockfish-19-single.js"
+            "stockfish-loader.js"
+            "stockfish-part-00.bin"
+            "stockfish-part-01.bin"
+            "stockfish-part-02.bin"
+            "stockfish-part-03.bin"
+            "stockfish-part-04.bin"
+          )
+
+          for file in "${files[@]}"; do
+            if [ ! -s "$file" ]; then
+              echo "::error::Missing or empty file: $file"
+              exit 1
+            fi
+            echo "OK: $file"
+          done
+
+      - name: Check JavaScript syntax
+        shell: bash
+        run: |
+          set -e
+          node --check stockfish-19-single.js
+          echo "OK: Stockfish JavaScript"
+
+          node --check stockfish-loader.js
+          echo "OK: Stockfish loader"
+
+      - name: Check game HTML scripts
+        shell: bash
+        run: |
+          set -e
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+
+          class ScriptParser(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.active = False
+                  self.type = ""
+                  self.content = []
+                  self.scripts = []
+
+              def handle_starttag(self, tag, attrs):
+                  if tag.lower() == "script":
+                      self.active = True
+                      self.type = dict(attrs).get("type", "").lower()
+                      self.content = []
+
+              def handle_data(self, data):
+                  if self.active:
+                      self.content.append(data)
+
+              def handle_endtag(self, tag):
+                  if tag.lower() == "script" and self.active:
+                      if self.type in ("", "text/javascript", "application/javascript", "module"):
+                          self.scripts.append("".join(self.content))
+                      self.active = False
+
+          html = Path("NEON_CHESS_STAGE2.html").read_text(encoding="utf-8")
+          parser = ScriptParser()
+          parser.feed(html)
+
+          if not parser.scripts:
+              raise SystemExit("ERROR: No inline JavaScript scripts found")
+
+          for i, script in enumerate(parser.scripts):
+              Path(f"/tmp/neon-script-{i}.js").write_text(script, encoding="utf-8")
+
+          print(f"Found {len(parser.scripts)} inline JavaScript scripts")
+          PY
+
+          for file in /tmp/neon-script-*.js; do
+            node --check "$file"
+            echo "OK: $file"
+          done
+
+      - name: Assemble and validate Stockfish WASM
+        shell: bash
+        run: |
+          set -e
+          cat \
+            stockfish-part-00.bin \
+            stockfish-part-01.bin \
+            stockfish-part-02.bin \
+            stockfish-part-03.bin \
+            stockfish-part-04.bin \
+            > stockfish-19-single.wasm
+
+          SIZE=$(wc -c < stockfish-19-single.wasm | tr -d ' ')
+          EXPECTED=99169054
+
+          echo "Combined WASM size: $SIZE bytes"
+
+          if [ "$SIZE" -ne "$EXPECTED" ]; then
+            echo "::error::Incorrect WASM size. Expected $EXPECTED, got $SIZE"
+            exit 1
+          fi
+
+          MAGIC=$(od -An -tx1 -N4 stockfish-19-single.wasm | tr -d ' \n')
+
+          if [ "$MAGIC" != "0061736d" ]; then
+            echo "::error::Invalid WASM file signature: $MAGIC"
+            exit 1
+          fi
+
+          echo "SUCCESS: WASM assembled and signature verified"
+
+      - name: Upload diagnostic build
+        uses: actions/upload-artifact@v4
+        with:
+          name: neon-chess-stockfish-build
+          path: stockfish-19-single.wasm
+          if-no-files-found: error
+
+      - name: Final report
+        if: always()
+        run: |
+          echo "NEON CHESS diagnostic workflow finished."
+          echo "Check the steps above for the exact error."
