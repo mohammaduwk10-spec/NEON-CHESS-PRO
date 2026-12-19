@@ -1,11 +1,14 @@
 
-/* NEON CHESS PRO
-   Stockfish 19 — Split WASM Loader
-   يجمع الأجزاء الخمسة ويشغّل المحرك تلقائيًا.
+/*
+ NEON CHESS PRO
+ Stockfish 19 Split WASM Loader
+ تحميل الأجزاء وتجميعها مع حفظ أوامر المحرك أثناء التحميل.
 */
 
-(async function () {
-  const parts = [
+(function () {
+  "use strict";
+
+  const PARTS = [
     "stockfish-part-00.bin",
     "stockfish-part-01.bin",
     "stockfish-part-02.bin",
@@ -13,69 +16,124 @@
     "stockfish-part-04.bin"
   ];
 
-  try {
-    const buffers = await Promise.all(
-      parts.map(async (file) => {
-        const response = await fetch("./" + file);
+  const EXPECTED_SIZE = 99169054;
 
-        if (!response.ok) {
-          throw new Error("تعذر تحميل: " + file);
-        }
+  let engineLoaded = false;
+  const pendingCommands = [];
 
-        return new Uint8Array(await response.arrayBuffer());
-      })
-    );
-
-    const totalSize = buffers.reduce(
-      (total, buffer) => total + buffer.length,
-      0
-    );
-
-    const wasm = new Uint8Array(totalSize);
-    let offset = 0;
-
-    for (const buffer of buffers) {
-      wasm.set(buffer, offset);
-      offset += buffer.length;
+  // استقبال أوامر اللعبة حتى يكتمل تحميل المحرك
+  self.addEventListener("message", function (event) {
+    if (!engineLoaded) {
+      pendingCommands.push(event.data);
     }
+  });
 
-    if (
-      wasm.length !== 99169054 ||
-      wasm[0] !== 0 ||
-      wasm[1] !== 97 ||
-      wasm[2] !== 115 ||
-      wasm[3] !== 109
-    ) {
-      throw new Error("ملف WASM الناتج غير سليم");
-    }
+  async function loadEngine() {
+    try {
+      const baseURL = new URL("./", self.location.href);
 
-    const originalFetch = self.fetch.bind(self);
+      // تحميل الأجزاء الخمسة
+      const chunks = await Promise.all(
+        PARTS.map(async function (filename) {
+          const url = new URL(filename, baseURL);
+          const response = await fetch(url);
 
-    self.fetch = function (input, options) {
-      const address =
-        typeof input === "string" ? input : input.url;
+          if (!response.ok) {
+            throw new Error(
+              "فشل تحميل " + filename +
+              " - HTTP " + response.status
+            );
+          }
 
-      const url = new URL(address, self.location.href);
+          return new Uint8Array(
+            await response.arrayBuffer()
+          );
+        })
+      );
 
-      if (url.pathname.endsWith("/stockfish.wasm")) {
-        return Promise.resolve(
-          new Response(wasm, {
-            status: 200,
-            headers: {
-              "Content-Type": "application/wasm"
-            }
-          })
+      // حساب الحجم الإجمالي
+      const totalSize = chunks.reduce(
+        (sum, chunk) => sum + chunk.length,
+        0
+      );
+
+      if (totalSize !== EXPECTED_SIZE) {
+        throw new Error(
+          "حجم المحرك غير صحيح: " + totalSize
         );
       }
 
-      return originalFetch(input, options);
-    };
+      // تجميع الأجزاء
+      const wasm = new Uint8Array(totalSize);
+      let offset = 0;
 
-    importScripts("./stockfish-19-single.js");
+      for (const chunk of chunks) {
+        wasm.set(chunk, offset);
+        offset += chunk.length;
+      }
 
-  } catch (error) {
-    self.postMessage(
-      "info string NEON_ENGINE_ERROR: " + error.message
-    );
+      // التأكد من أن الملف WASM سليم
+      if (
+        wasm[0] !== 0 ||
+        wasm[1] !== 97 ||
+        wasm[2] !== 115 ||
+        wasm[3] !== 109
+      ) {
+        throw new Error("توقيع WASM غير صحيح");
+      }
+
+      // اعتراض طلب Stockfish لملف WASM
+      const originalFetch = self.fetch.bind(self);
+
+      self.fetch = async function (input, options) {
+        const address =
+          typeof input === "string"
+            ? input
+            : input.url;
+
+        const url = new URL(address, baseURL);
+
+        if (url.pathname.endsWith("/stockfish.wasm")) {
+          return new Response(wasm, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/wasm",
+              "Content-Length": String(wasm.length)
+            }
+          });
+        }
+
+        return originalFetch(input, options);
+      };
+
+      // تشغيل محرك Stockfish
+      importScripts(
+        new URL("./stockfish-19-single.js", baseURL).href
+      );
+
+      if (typeof self.onmessage !== "function") {
+        throw new Error("تعذر تهيئة استقبال أوامر Stockfish");
+      }
+
+      // إعلان جاهزية استقبال الأوامر
+      engineLoaded = true;
+
+      // إعادة إرسال الأوامر التي وصلت أثناء التحميل
+      while (pendingCommands.length > 0) {
+        const command = pendingCommands.shift();
+
+        self.onmessage({
+          data: command
+        });
+      }
+
+    } catch (error) {
+      self.postMessage(
+        "NEON_ENGINE_ERROR: " +
+        (error.message || String(error))
+      );
+    }
   }
+
+  loadEngine();
 })();
